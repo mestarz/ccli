@@ -1,0 +1,11 @@
+click
+pandas
+tabulate
+PyYAML
+python-okx
+
+baostock
+beautifulsoup4
+tushare
+wcwidth
+pycoingecko
