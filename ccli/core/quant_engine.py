@@ -45,7 +45,7 @@ def run_models_for_watchlist(provider, watchlist, models):
             # This is a simple dispatcher. A real engine would be more robust.
             try:
                 # Fetch data needed for the model. For now, all models use the same mock data.
-                hist_data = provider.get_historical_data(symbol)
+                hist_data = provider.get_historical_data(symbol, interval='1d', limit=200)
                 
                 if model_type == 'ma_crossover':
                     result = run_ma_crossover(hist_data, **model_params)

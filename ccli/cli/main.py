@@ -10,9 +10,13 @@ from ccli.cli.commands.completion import completion
 from ccli.cli.commands.clean import clean
 
 @click.group()
-def cli():
+@click.option('--yes', '-y', is_flag=True, default=False, help='Skip interactive confirmations.')
+@click.pass_context
+def cli(ctx, yes):
     """Command-Line Capital Interface"""
-    pass
+    ctx.ensure_object(dict)
+    ctx.obj['skip_confirmations'] = yes
+
 
 cli.add_command(init)
 cli.add_command(account)

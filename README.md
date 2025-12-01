@@ -4,7 +4,7 @@ CCLI (Command-Line Capital Interface) 是一个现代化的命令行工具，旨
 
 项目采用**工作区 (Workspace)** 的设计，将用户的配置、数据与工具本身完全分离。用户可以在不同的目录中初始化多个独立的工作区，用于管理不同的投资策略或账户组合。
 
-有关详细的架构设计，请参阅 [`Design.md`](./Design.md)。
+有关详细的架构设计，请参阅 [`docs/index.md`](./docs/index.md) 中的设计文档。
 
 ## 核心功能
 
@@ -159,9 +159,9 @@ ccli quant factors btc-usdt
     <li><code>price &lt;SYMBOL&gt;</code>: 获取价格。</li>
     <li><code>quote &lt;SYMBOL&gt;</code>: 获取详细报价。</li>
     <li><code>history &lt;SYMBOL&gt;</code>: 获取历史K线。</li>
-    <li><code>add &lt;SYMBOL&gt;</code>: 添加自选。</li>
-    <li><code>remove &lt;SYMBOL&gt;</code>: 移除自选。</li>
-    <li><code>list [--no-quant]</code>: 显示自选列表。</li>
+    <li><code>add &lt;SYMBOL...&gt;</code>: 添加自选，并预缓存最近500条历史数据。</li>
+    <li><code>remove &lt;SYMBOL...&gt;</code>: 移除自选。</li>
+    <li><code>list</code>: 显示自选列表，包含根据缓存数据计算的RSI和变化率。</li>
     <li><code>discover</code>: 按市值发现币种。</li>
     <li><code>screen</code>: 按多重条件筛选币种。</li>
     <li><code>refresh-ids</code>: 刷新币种ID缓存。</li>

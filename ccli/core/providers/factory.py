@@ -8,20 +8,40 @@ def _get_credentials(workspace, provider_name):
     return creds if creds is not None else {}
 
 def _instantiate_provider(provider_name, credentials, proxy=None):
+
     """Dynamically imports and instantiates a provider class."""
+
     try:
+
         module_name = f"ccli.core.providers.{provider_name}"
+
         class_name = "".join(word.capitalize() for word in provider_name.split('_')) + "Provider"
+
         
+
+        print(f"Factory: Trying to load module {module_name} and class {class_name}") # Debug print
+
         provider_module = importlib.import_module(module_name)
+
         provider_class = getattr(provider_module, class_name)
+
         
+
+        print(f"Factory: Instantiating {class_name} with creds: {credentials} and proxy: {proxy}") # Debug print
+
         # Pass proxy to the constructor if it exists
+
         return provider_class(**credentials, proxy=proxy)
+
     except (ImportError, AttributeError) as e:
+
         raise ImportError(f"Could not load provider '{class_name}' from module '{module_name}': {e}")
+
     except Exception as e:
+
         raise RuntimeError(f"Failed to instantiate provider '{provider_name}': {e}")
+
+
 
 def get_provider(workspace, security_type, category, provider_override=None):
     """

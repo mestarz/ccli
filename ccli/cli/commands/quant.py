@@ -38,7 +38,7 @@ def factors(workspace, symbol):
         provider = get_provider(workspace, security_type, 'market')
         
         # Calculate 1d factors (all providers should support this)
-        hist_1d = provider.get_historical_data(symbol, interval="d")
+        hist_1d = provider.get_historical_data(symbol, interval="1d", limit=400)
         if not hist_1d:
             click.secho("❌ Error: Could not fetch 1d historical data.", fg="red")
             return
@@ -52,7 +52,7 @@ def factors(workspace, symbol):
 
         # Calculate 4h factors only for crypto
         if security_type == 'crypto':
-            hist_4h = provider.get_historical_data(symbol, interval="4h")
+            hist_4h = provider.get_historical_data(symbol, interval="4h", limit=400)
             if hist_4h:
                 df_4h = pd.DataFrame(hist_4h)
                 factors_4h = calculate_continuation_factors(df_4h)

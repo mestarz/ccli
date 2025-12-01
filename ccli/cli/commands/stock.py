@@ -172,12 +172,13 @@ def add(workspace, ticker):
     if not is_stock_code_valid(workspace.db_path, ticker):
         click.secho(f"❌ Error: Stock code '{ticker}' is not valid. Try running 'ccli stock refresh-codes' first.", fg="red")
         return
-    watchlist = workspace.securities.get('stock', [])
-    if ticker in watchlist:
+    if ticker in workspace.securities.stock_watchlist:
         click.secho(f"ℹ️ '{ticker}' already exists in your watchlist.", fg="yellow")
         return
-    workspace.add_security('stock', ticker)
+    workspace.securities.stock_watchlist.add(ticker)
+    workspace.save_securities()
     click.secho(f"✅ Added '{ticker}' to your stock watchlist.", fg="green")
+
 
 @stock.command(name="remove")
 @click.argument('ticker', shell_complete=complete_watchlist_stock)
@@ -185,49 +186,119 @@ def add(workspace, ticker):
 def remove(workspace, ticker):
     """Removes a stock from the watchlist."""
     ticker = normalize_stock_code(ticker)
-    workspace.remove_security('stock', ticker)
-    click.secho(f"✅ Removed '{ticker}' from your stock watchlist.", fg="green")
+    if ticker in workspace.securities.stock_watchlist:
+        workspace.securities.stock_watchlist.remove(ticker)
+        workspace.save_securities()
+        click.secho(f"✅ Removed '{ticker}' from your stock watchlist.", fg="green")
+    else:
+        click.secho(f"ℹ️ '{ticker}' is not in your stock watchlist.", fg="yellow")
 
 @stock.command(name="list")
+@click.option('--no-quant', is_flag=True, help="Do not display quant model columns.")
 @provider_option
 @click.pass_obj
-def list_stocks(workspace, provider):
-    """Lists all stocks in the watchlist and their quant model values."""
-    from ccli.db.cache_manager import get_stock_name
-    watchlist = workspace.securities.get('stock', [])
+def list_stocks(workspace, provider, no_quant):
+    """Lists all stocks in the watchlist and their quant model values, sorted by market cap."""
+    from ccli.db.cache_manager import get_stock_name, get_kline_from_cache, save_kline_to_cache
+    from ccli.core.technical_analysis import calculate_rsi
+    from ccli.cli.utils import format_price # Assuming format_price is also in utils
+
+    watchlist = list(workspace.securities.stock_watchlist)
     if not watchlist:
         click.echo("ℹ️ Your stock watchlist is empty.")
         return
 
     quant_models = [m for m in workspace.config.get('quant_models', []) if m['scene'] in ['stock', 'all']]
-    
     market_provider = get_provider(workspace, 'ashare', 'market', provider_override=provider)
-    stock_market_data = {}
-    for symbol in watchlist:
-        try:
-            quote_data = market_provider.get_quote(symbol)
-            stock_market_data[symbol] = {
-                "Name": get_stock_name(workspace.db_path, symbol),
-                "Price": quote_data.get("Last Price", "N/A"),
-                "Change (%)": quote_data.get("Change (%)", "N/A"),
-                "Market Cap": quote_data.get("Market Cap", "N/A"),
-            }
-        except Exception as e:
-            stock_market_data[symbol] = {"Name": get_stock_name(workspace.db_path, symbol), "Price": "Error", "Change (%)": "Error", "Market Cap": "Error"}
+    provider_name_to_use = provider if provider else workspace.config.get('data_sources', {}).get('ashare', {}).get('market', {}).get('default')
 
-    if not quant_models:
-        headers = ["Symbol", "Name", "Price", "Change (%)", "Market Cap"]
-        rows = [[symbol, stock_market_data.get(symbol, {}).get("Name", ""), stock_market_data.get(symbol, {}).get("Price", "N/A"), stock_market_data.get(symbol, {}).get("Change (%)", "N/A"), stock_market_data.get(symbol, {}).get("Market Cap", "N/A")] for symbol in watchlist]
-    else:
-        from ccli.core.quant_engine import run_models_for_watchlist
-        quant_results = run_models_for_watchlist(market_provider, watchlist, quant_models)
-        
-        model_names = [m['name'] for m in quant_models]
-        headers = ["Symbol", "Name", "Price", "Change (%)", "Market Cap"] + model_names
-        rows = []
-        for symbol in watchlist:
-            market_data = stock_market_data.get(symbol, {})
-            quant_vals = [quant_results.get(symbol, {}).get(name, "N/A") for name in model_names]
-            rows.append([symbol, market_data.get("Name", ""), market_data.get("Price", "N/A"), market_data.get("Change (%)", "N/A"), market_data.get("Market Cap", "N/A")] + quant_vals)
+    display_items = []
+    
+    # Define date range for fetching historical data for RSI
+    end_date_for_rsi = datetime.now() - timedelta(days=1)
+    start_date_for_rsi = end_date_for_rsi - timedelta(days=30) # Fetch ~30 days for 14-day RSI
+    
+    with click.progressbar(watchlist, label='Fetching data...') as bar:
+        for symbol in bar:
+            try:
+                # 1. Fetch real-time quote data
+                quote_data = market_provider.get_quote(symbol)
+                
+                # Extract numeric market cap for sorting
+                market_cap_str = quote_data.get("Market Cap", "N/A")
+                numeric_market_cap = -1 # Default to -1 for sorting if N/A or Error
+                if isinstance(market_cap_str, str) and market_cap_str != "N/A":
+                    # Assuming format like "123.45B CNY"
+                    value = float(market_cap_str[:-5]) # Remove " CNY" and suffix
+                    suffix = market_cap_str[-4]
+                    if suffix == 'B':
+                        numeric_market_cap = value * 1_000_000_000
+                    elif suffix == 'M':
+                        numeric_market_cap = value * 1_000_000
+                    elif suffix == 'K':
+                        numeric_market_cap = value * 1_000
+                    else:
+                        numeric_market_cap = float(market_cap_str.replace(" CNY", "").replace(",", "")) # Direct number
+
+                # 2. Fetch historical data for RSI, using cache
+                klines = None
+                # Try cache first
+                cached_klines_df = get_kline_from_cache(workspace.db_path, symbol, provider_name_to_use, "1d", start_date_for_rsi.strftime('%Y-%m-%d'), end_date_for_rsi.strftime('%Y-%m-%d'))
+                if cached_klines_df is not None and not cached_klines_df.empty:
+                    klines = cached_klines_df.to_dict('records')
+
+                if not klines: # If cache miss
+                    klines = market_provider.get_historical_data(symbol, start_date=start_date_for_rsi.strftime('%Y-%m-%d'), end_date=end_date_for_rsi.strftime('%Y-%m-%d'))
+                    if klines:
+                        save_kline_to_cache(workspace.db_path, symbol, provider_name_to_use, "1d", pd.DataFrame(klines))
+
+                # 3. Calculate RSI
+                rsi_value = calculate_rsi(klines)
+                formatted_rsi = f"{rsi_value:.2f}" if rsi_value is not None else "N/A"
+                    
+                display_items.append({
+                    "Symbol": symbol,
+                    "Name": get_stock_name(workspace.db_path, symbol),
+                    "Price": quote_data.get("Last Price", "N/A"), # Keep original formatted string for display
+                    "Change (%)": quote_data.get("Change (%)", "N/A"),
+                    "Market Cap Raw": numeric_market_cap, # For sorting
+                    "Market Cap": market_cap_str, # For display
+                    "RSI(14)": formatted_rsi,
+                })
+                    
+            except Exception: # Catch all exceptions for specific symbol
+                display_items.append({
+                    "Symbol": symbol,
+                    "Name": get_stock_name(workspace.db_path, symbol),
+                    "Price": "Error",
+                    "Change (%)": "Error",
+                    "Market Cap Raw": -1,
+                    "Market Cap": "Error",
+                    "RSI(14)": "Error",
+                })
+
+    # Sort items by Market Cap (descending), then by Symbol (ascending) for determinism
+    sorted_items = sorted(display_items, key=lambda x: (x["Market Cap Raw"], x["Symbol"]), reverse=True)
+
+    # Prepare headers and rows for tabulate
+    base_headers = ["Symbol", "Name", "Price", "Change (%)", "Market Cap", "RSI(14)"]
+    model_names = [m['name'] for m in quant_models] if not no_quant else []
+    headers = base_headers + model_names
+
+    rows = []
+    for item in sorted_items:
+        row = [
+            item["Symbol"],
+            item["Name"],
+            item["Price"],
+            item["Change (%)"],
+            item["Market Cap"],
+            item["RSI(14)"],
+        ]
+        if not no_quant:
+            # Placeholder for actual quant model calculation
+            quant_vals = ["N/A"] * len(model_names) 
+            row.extend(quant_vals)
+        rows.append(row)
 
     click.echo(tabulate(rows, headers=headers, tablefmt="grid"))

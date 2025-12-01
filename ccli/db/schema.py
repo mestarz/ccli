@@ -4,6 +4,7 @@ DB_SCHEMA = """
 CREATE TABLE IF NOT EXISTS kline (
     symbol      TEXT NOT NULL,
     provider    TEXT NOT NULL,
+    interval    TEXT NOT NULL,
     date        TEXT NOT NULL,
     open        REAL NOT NULL,
     high        REAL NOT NULL,
@@ -11,7 +12,7 @@ CREATE TABLE IF NOT EXISTS kline (
     close       REAL NOT NULL,
     volume      INTEGER NOT NULL,
     cached_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (symbol, provider, date)
+    PRIMARY KEY (symbol, provider, interval, date)
 );
 
 CREATE INDEX IF NOT EXISTS idx_kline_symbol_provider ON kline (symbol, provider);

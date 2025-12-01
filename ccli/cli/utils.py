@@ -95,3 +95,19 @@ def format_price(price: float, currency: str = "USD") -> str:
     
     # Default for USD and other cryptos
     return f"{price:.4f} {currency}"
+
+def parse_human_readable_value(value_str: str) -> float:
+    """Converts a string like '50M' or '1B' to a float."""
+    if not isinstance(value_str, str):
+        return float(value_str)
+    
+    multipliers = {
+        'K': 1_000,
+        'M': 1_000_000,
+        'B': 1_000_000_000,
+    }
+    value_str = value_str.upper()
+    for suffix, multiplier in multipliers.items():
+        if value_str.endswith(suffix):
+            return float(value_str[:-1]) * multiplier
+    return float(value_str)

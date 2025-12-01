@@ -109,19 +109,23 @@ class BaostockProvider(ProviderInterface):
             "Amount": data[8],
         }
     
-    def get_historical_data(self, symbol, start_date=None, end_date=None, period="1y", interval="d", limit=300):
+    @retry()
+    def get_historical_data(self, symbol: str, interval: str = "1d", start_date: str = None, end_date: str = None, limit: int = None):
         """
         Fetches historical K-line data.
-        BaoStock uses start and end dates instead of a period.
+        BaoStock uses start and end dates.
         """
         if end_date is None:
             end_date = datetime.now().strftime('%Y-%m-%d')
         if start_date is None:
-            # If a large limit is requested, fetch a wide range to be safe.
-            if limit > 252: # More than a year of trading days
-                start_date = (datetime.now() - timedelta(days=3*365)).strftime('%Y-%m-%d')
-            else:
+            # If no start_date provided, and limit is used, calculate start_date
+            if limit:
+                # Estimate start_date based on limit and 252 trading days per year
+                days_to_fetch = int(limit * (365/252) * 1.5) # Approx days, *1.5 for buffer
+                start_date = (datetime.now() - timedelta(days=days_to_fetch)).strftime('%Y-%m-%d')
+            else: # Default to 1 year if neither start_date nor limit is provided
                 start_date = (datetime.now() - timedelta(days=365)).strftime('%Y-%m-%d')
+
 
         bs_freq_map = {'d': 'd', '1d': 'd', 'w': 'w', '1w': 'w', 'm': 'm', '1m': 'm', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '60'}
         frequency = bs_freq_map.get(interval.lower(), 'd')
@@ -142,7 +146,7 @@ class BaostockProvider(ProviderInterface):
             return []
 
         df = pd.DataFrame(data_list, columns=rs.fields)
-        # Trim to the requested limit if necessary
+        # Trim to the requested limit if necessary (only if a limit was explicitly provided)
         if limit and len(df) > limit:
             df = df.tail(limit)
 
@@ -158,19 +162,27 @@ class BaostockProvider(ProviderInterface):
     def get_corp_news(self, symbol): raise NotImplementedError("BaoStock does not provide news.")
 
     @retry()
-    def query_all_stock(self, day=None):
-        if day is None:
-            day = self._get_latest_trade_date(datetime.now())
+    def query_all_stock(self):
+        rs = bs.query_all_stock() # Query latest data
 
-        rs = bs.query_all_stock(day=day)
+        print(f"DEBUG: Baostock query_all_stock rs.error_code: {rs.error_code}")
+        print(f"DEBUG: Baostock query_all_stock rs.error_msg: {rs.error_msg}")
+
         if rs.error_code != '0':
             raise ConnectionError(f"BaoStock API error for query_all_stock: {rs.error_msg}")
         
         data_list = []
-        while (rs.error_code == '0') & rs.next():
-            data_list.append(rs.get_row_data())
+        first_next = rs.next()
+        print(f"DEBUG: Baostock query_all_stock first next(): {first_next}")
+        while (rs.error_code == '0') & (first_next or rs.next()): # Adjust while loop condition
+            if first_next: # Process first next if it was true
+                data_list.append(rs.get_row_data())
+                first_next = False # Ensure subsequent calls use rs.next()
+            else:
+                data_list.append(rs.get_row_data())
             
         df = pd.DataFrame(data_list, columns=rs.fields)
+        print(f"DEBUG: Baostock query_all_stock data_list len: {len(data_list)}")
         return df.to_dict('records')
 
     def discover_swaps(self, sort_by="vol", order="asc", limit=10): raise NotImplementedError("This provider does not support SWAP discovery.")

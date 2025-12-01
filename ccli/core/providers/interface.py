@@ -26,7 +26,7 @@ class ProviderInterface(ABC):
         pass
 
     @abstractmethod
-    def get_historical_data(self, symbol, period="1y", interval="1d"):
+    def get_historical_data(self, symbol: str, interval: str = "1d", start_date: str = None, end_date: str = None, limit: int = None):
         pass
 
     # --- Fundamental & News Methods ---

@@ -9,3 +9,4 @@ beautifulsoup4
 tushare
 wcwidth
 pycoingecko
+pandas-ta

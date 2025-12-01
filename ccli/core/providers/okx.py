@@ -1,229 +1,147 @@
 from ccli.core.providers.interface import ProviderInterface
 from ccli.core.retry import retry
-import okx.Account
-import okx.Trade
-import okx.PublicData
-import okx.MarketData
 import pandas as pd
-import requests # Added for direct API calls
-import time # Added for rate limiting
-from datetime import datetime # Added for timestamp conversion
+import requests
+import time
+from datetime import datetime
+from urllib.parse import urljoin
 
 class OkxProvider(ProviderInterface):
-    """
-    Real provider for OKX, using the official python-okx SDK.
-    Handles both public (market data) and private (account data) API calls.
-    """
-    def __init__(self, api_key=None, secret_key=None, passphrase=None, proxy=None, flag='1', **kwargs): # Default to '1' (demo) for safety if not in config
-        # 'flag' can be "0" for live, "1" for demo.
-        is_demo = flag 
-        
-        self.proxy = proxy
-        self.proxies = {"http": proxy, "https": proxy} if proxy else None
-        
+    BASE_URL = "https://www.okx.com/"
+
+    def __init__(self, api_key: str = None, secret_key: str = None, passphrase: str = None, flag: str = '0', proxy=None):
         self.api_key = api_key
-        self.has_credentials = all([api_key, secret_key, passphrase])
-
-        # Get proxy string for OKX SDK
-        sdk_proxy = proxy.split('//')[1] if proxy and '//' in proxy else proxy
-
-        # Public APIs can be used without credentials
-        self.marketAPI = okx.MarketData.MarketAPI(flag=is_demo, debug=False, proxy=sdk_proxy)
-        self.publicAPI = okx.PublicData.PublicAPI(flag=is_demo, debug=False, proxy=sdk_proxy)
-        
-        # Private APIs require credentials
-        self.accountAPI = None
-        self.tradeAPI = None
-        if self.has_credentials:
-            self.accountAPI = okx.Account.AccountAPI(api_key, secret_key, passphrase, False, is_demo, debug=False, proxy=sdk_proxy)
-            self.tradeAPI = okx.Trade.TradeAPI(api_key, secret_key, passphrase, False, is_demo, debug=False, proxy=sdk_proxy)
+        self.secret_key = secret_key
+        self.passphrase = passphrase
+        self.flag = flag
+        self.proxies = {"http": proxy, "https": proxy} if proxy else None
+        self.session = requests.Session()
 
     def _ensure_private_api(self):
-        """Checks if credentials are available before making a private API call."""
-        if not self.has_credentials:
+        if not self.api_key or not self.secret_key or not self.passphrase:
             raise PermissionError("This operation requires API credentials for OKX to be configured.")
 
     @retry()
     def get_price(self, symbol):
-        """Gets the latest traded price for a symbol."""
-        result = self.marketAPI.get_ticker(instId=symbol)
-        if result['code'] != '0':
-            raise ConnectionError(f"OKX API Error: {result['msg']}")
-        return float(result['data'][0]['last'])
+        inst_id = self.normalize_symbol(symbol)
+        url = urljoin(self.BASE_URL, "api/v5/market/ticker")
+        params = {"instId": inst_id}
+        resp = self.session.get(url, params=params, proxies=self.proxies)
+        resp.raise_for_status()
+        data = resp.json()
+        if data['code'] != '0':
+            raise ConnectionError(f"OKX API Error: {data['msg']}")
+        return {"symbol": data['data'][0]['instId'], "price": float(data['data'][0]['last']), "currency": "USD"}
 
     @retry()
     def get_quotes(self, symbols: list):
-        """Gets raw ticker data for a list of symbols in a single batch request."""
-        if not symbols:
-            return {}
-
-        BASE_URL = "https://www.okx.com/api/v5/market/tickers"
+        if not symbols: return {}
+        url = urljoin(self.BASE_URL, "api/v5/market/tickers")
         instIds = ",".join(symbols)
-        # We can query multiple instrument types here, but for now we assume a single type is passed in a batch
-        instType = "SWAP" if "-SWAP" in symbols[0] else "SPOT"
+        instType = "SWAP" if symbols and "-SWAP" in symbols[0] else "SPOT"
         params = {"instType": instType, "instId": instIds}
-        
         try:
-            resp = requests.get(BASE_URL, params=params, proxies=self.proxies)
+            resp = self.session.get(url, params=params, proxies=self.proxies)
             resp.raise_for_status()
             data = resp.json()
-
             if data['code'] != '0':
                 raise ConnectionError(f"OKX API Error (get_tickers): {data['msg']}")
-            
             return {ticker_data['instId']: ticker_data for ticker_data in data['data']}
-
         except requests.exceptions.RequestException as e:
             raise ConnectionError(f"Network error fetching OKX tickers: {e}")
 
     @retry()
     def get_quote(self, symbol):
-        """Gets a detailed quote for a single symbol."""
-        result = self.marketAPI.get_ticker(instId=symbol)
-        if result['code'] != '0':
-            raise ConnectionError(f"OKX API Error (get_ticker): {result['msg']}")
-        
-        ticker_data = result['data'][0]
-        last_price = float(ticker_data['last'])
-        open_24h = float(ticker_data['open24h'])
-        change_1d = ((last_price - open_24h) / open_24h) * 100 if open_24h != 0 else 0
+        inst_id = self.normalize_symbol(symbol)
+        url = urljoin(self.BASE_URL, "api/v5/market/ticker")
+        params = {"instId": inst_id}
+        resp = self.session.get(url, params=params, proxies=self.proxies)
+        resp.raise_for_status()
+        data = resp.json()
+        if data['code'] != '0': raise ConnectionError(f"OKX API Error (get_ticker): {data['msg']}")
+        ticker_data = data['data'][0]
+        return {"last_price": float(ticker_data['last']), "open_24h": float(ticker_data['open24h']), "high_24h": float(ticker_data['high24h']), "low_24h": float(ticker_data['low24h']), "vol_24h": float(ticker_data['vol24h'])}
 
-        # 4h change calculation is now done in the command layer
-        return {
-            "last_price": last_price,
-            "change_1d_pct": change_1d,
-            "open_24h": float(ticker_data['open24h']),
-            "high_24h": float(ticker_data['high24h']),
-            "low_24h": float(ticker_data['low24h']),
-        }
+    @retry(tries=2)
+    def get_historical_data(self, symbol: str, interval: str = "1d", start_date: str = None, end_date: str = None, limit: int = None):
+        if limit is None:
+            raise ValueError("The 'limit' parameter is required for the OKX provider.")
+            
+        inst_id = self.normalize_symbol(symbol)
+        url = urljoin(self.BASE_URL, "api/v5/market/history-candles")
+        interval_map = { '1d': '1D', '4h': '4H', '1h': '1H' }
+        okx_interval = interval_map.get(interval.lower(), '1D')
 
-    @retry()
-    def get_historical_data(self, symbol, period="1y", interval="1d", limit=300):
-        """Gets historical K-line data, handling pagination to fetch more than 100 candles."""
-        BASE_URL = "https://www.okx.com/api/v5/market/history-candles"
-        
-        okx_bar_map = {'d': '1D', 'w': '1W', 'm': '1M', 'h': '1H', '4h': '4H'}
-        bar = okx_bar_map.get(interval.lower(), '1D')
-        
         all_data = []
-        after = ""
-        
-        while len(all_data) < limit:
-            params = {"instId": symbol, "bar": bar, "limit": "100"}
-            if after:
-                params["after"] = after
+        current_before_ts = None
+        fetch_limit_per_request = 100
 
+        while len(all_data) < limit:
+            remaining = limit - len(all_data)
+            current_fetch_limit = min(remaining, fetch_limit_per_request)
+            
+            params = {"instId": inst_id, "bar": okx_interval, "limit": str(current_fetch_limit)}
+            if current_before_ts:
+                params["before"] = str(current_before_ts)
+            
             try:
-                time.sleep(0.2) # Rate limit
-                resp = requests.get(BASE_URL, params=params, proxies=self.proxies)
+                time.sleep(0.2)
+                resp = self.session.get(url, params=params, proxies=self.proxies)
                 resp.raise_for_status()
                 data = resp.json()
 
                 if data["code"] != "0":
-                    raise ConnectionError(f"OKX API Error: {data['msg']}")
+                    break 
 
-                candles = data["data"]
+                candles = data.get("data", [])
                 if not candles:
-                    break # No more data to fetch
+                    break
 
                 all_data.extend(candles)
-                after = candles[-1][0] # Timestamp of the last candle for the next request
+                current_before_ts = int(candles[-1][0]) - 1
 
-            except requests.exceptions.RequestException as e:
-                raise ConnectionError(f"Network error fetching OKX historical data: {e}")
-
-        if not all_data:
-            return []
+            except Exception:
+                break
+        
+        if not all_data: return []
 
         df = pd.DataFrame(all_data, columns=["ts", "o", "h", "l", "c", "vol", "volCcy", "volCcyQuote", "confirm"])
-        df = df.rename(columns={'ts': 'date', 'o': 'open', 'h': 'high', 'l': 'low', 'c': 'close'})
-        df['date'] = pd.to_datetime(pd.to_numeric(df['date']), unit='ms', errors='coerce')
+        df = df.rename(columns={'ts': 'date', 'o': 'open', 'h': 'high', 'l': 'low', 'c': 'close', 'vol': 'volume'})
+        df['date'] = pd.to_datetime(pd.to_numeric(df['date']), unit='ms')
+        df = df.sort_values(by='date').reset_index(drop=True)
+        df.drop_duplicates(subset=['date'], keep='first', inplace=True)
+        df['date'] = df['date'].dt.strftime('%Y-%m-%d %H:%M:%S')
         
-        df = df.iloc[::-1].reset_index(drop=True)
-        # Trim to the exact limit required
-        df = df.tail(limit)
+        return df[['date', 'open', 'high', 'low', 'close', 'volume']].to_dict('records')
 
-        return df.to_dict('records')
+    def get_all_swap_tickers(self):
+        url = urljoin(self.BASE_URL, "api/v5/market/tickers")
+        params = {"instType": "SWAP"}
+        try:
+            resp = self.session.get(url, params=params, proxies=self.proxies)
+            resp.raise_for_status()
+            data = resp.json()
+            if data['code'] != '0': raise ConnectionError(f"OKX API Error (tickers): {data['msg']}")
+            return data['data']
+        except requests.exceptions.RequestException as e:
+            raise ConnectionError(f"Network error during SWAP discovery: {e}")
 
-    @retry()
-    def get_account_summary(self):
-        self._ensure_private_api()
-        result = self.accountAPI.get_account_balance()
-        if result['code'] != '0':
-            raise ConnectionError(f"OKX API Error: {result['msg']}")
-        
-        data = result['data'][0]
-        return {
-            "Total Equity (USD)": data['totalEq'],
-            "Unrealized P/L": data['unrealPnl'],
-            "Margin Ratio": data.get('mgnRatio', 'N/A'),
-        }
+    def normalize_symbol(self, symbol: str) -> str:
+        symbol = symbol.strip().upper()
+        if symbol.endswith('-SWAP'):
+            parts = symbol.split('-')
+            if len(parts) == 2: return f"{parts[0]}-USDT-SWAP"
+            return symbol
+        if '-' not in symbol: return f"{symbol}-USDT"
+        return symbol
 
-    @retry()
-    def get_positions(self):
-        self._ensure_private_api()
-        result = self.accountAPI.get_positions()
-        if result['code'] != '0':
-            raise ConnectionError(f"OKX API Error: {result['msg']}")
-        
-        positions = []
-        for pos in result['data']:
-            positions.append({
-                "Symbol": pos['instId'],
-                "Quantity": pos['pos'],
-                "Avg Cost": pos['avgPx'],
-                "Unrealized P/L": pos['upl'],
-                "Leverage": pos['lever'],
-            })
-        return positions
-
-    @retry()
-    def get_orders(self):
-        self._ensure_private_api()
-        # Get open orders for all instrument types
-        result = self.tradeAPI.get_order_list()
-        if result['code'] != '0':
-            raise ConnectionError(f"OKX API Error: {result['msg']}")
-            
-        orders = []
-        for o in result['data']:
-            orders.append({
-                "Symbol": o['instId'],
-                "Side": o['side'],
-                "Quantity": o['sz'],
-                "Price": o['px'],
-                "Type": o['ordType'],
-                "Submit Time": pd.to_datetime(o['cTime'], unit='ms'),
-            })
-        return orders
-
-    # --- Inapplicable Methods ---
+    # Inapplicable methods
+    def get_market_caps(self, coin_ids: list): raise NotImplementedError("This provider does not support market cap data.")
+    def discover_swaps(self, sort_by='vol', order='asc', limit=10): raise NotImplementedError("Discovery is handled by the 'discover' command.")
+    def get_account_summary(self): raise NotImplementedError("This provider does not support account summary.")
+    def get_positions(self): raise NotImplementedError("This provider does not support positions.")
+    def get_orders(self): raise NotImplementedError("This provider does not support orders.")
     def get_corp_info(self, symbol): raise NotImplementedError("OKX does not provide corporate info.")
     def get_financial_info(self, symbol): raise NotImplementedError("OKX does not provide financial info.")
     def get_corp_news(self, symbol): raise NotImplementedError("OKX does not provide news.")
     def query_all_stock(self, day=None): raise NotImplementedError("OKX does not provide a list of all stocks.")
-
-    @retry()
-    def get_all_swap_tickers(self):
-        """Gets all SWAP instruments and their ticker data."""
-        BASE_URL = "https://www.okx.com/api/v5/market/tickers"
-        params = {"instType": "SWAP"}
-        
-        try:
-            resp = requests.get(BASE_URL, params=params, proxies=self.proxies)
-            resp.raise_for_status()
-            data = resp.json()
-
-            if data['code'] != '0':
-                raise ConnectionError(f"OKX API Error (tickers): {data['msg']}")
-            
-            return data['data'] # Return the list of ticker dicts
-
-        except requests.exceptions.RequestException as e:
-            raise ConnectionError(f"Network error during SWAP discovery: {e}")
-
-    def get_market_caps(self, coin_ids: list): raise NotImplementedError("This provider does not support market cap data.")
-
-    def discover_swaps(self, sort_by='vol', order='asc', limit=10):
-        # This is now implemented at the command level, combining multiple providers.
-        raise NotImplementedError("Discovery is handled by the 'discover' command, not directly by the provider.")

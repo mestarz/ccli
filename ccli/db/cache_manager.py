@@ -3,35 +3,51 @@ import json
 import pandas as pd
 from datetime import datetime, timedelta
 
-def get_kline_from_cache(db_path, symbol, provider, start_date, end_date):
+def get_kline_from_cache(db_path, symbol, provider, interval, limit):
     """
-    Retrieves cached K-line data for a given symbol and date range.
-    Returns a pandas DataFrame if data is found, otherwise None.
+    Retrieves the most recent 'limit' number of cached K-line data points.
     """
     conn = sqlite3.connect(db_path)
     try:
+        # Select the most recent 'limit' records for the given combination
         query = """
-            SELECT date, open, high, low, close, volume 
-            FROM kline 
-            WHERE symbol = ? AND provider = ? AND date BETWEEN ? AND ?
-            ORDER BY date
+            SELECT date, open, high, low, close, volume FROM (
+                SELECT * FROM kline 
+                WHERE symbol = ? AND provider = ? AND interval = ?
+                ORDER BY date DESC
+                LIMIT ?
+            )
+            ORDER BY date ASC;
         """
-        df = pd.read_sql_query(query, conn, params=(symbol, provider, start_date, end_date))
+        params = (symbol, provider, interval, limit)
+        df = pd.read_sql_query(query, conn, params=params, parse_dates=['date'])
         return df if not df.empty else None
     finally:
         conn.close()
 
-def save_kline_to_cache(db_path, symbol, provider, df):
+def save_kline_to_cache(db_path, symbol, provider, interval, df):
     """
     Saves a DataFrame of K-line data to the cache.
+    Removes all existing data for the same symbol, provider, and interval before appending.
     """
     conn = sqlite3.connect(db_path)
     try:
-        # Add provider and symbol columns for storage
+        cursor = conn.cursor() # Get a cursor to execute and check rowcount
+        # Delete all existing data for the same symbol, provider, and interval
+        delete_query = """
+            DELETE FROM kline
+            WHERE symbol = ? AND provider = ? AND interval = ?
+        """
+        cursor.execute(delete_query, (symbol, provider, interval))
+        
+        # Add provider, symbol, and interval columns for storage
         df_to_save = df.copy()
         df_to_save['provider'] = provider
         df_to_save['symbol'] = symbol
+        df_to_save['interval'] = interval
+        
         df_to_save.to_sql('kline', conn, if_exists='append', index=False)
+        conn.commit()
     finally:
         conn.close()
 
@@ -131,15 +147,28 @@ def save_coin_list(db_path, coin_list):
 def get_coingecko_id_from_symbol(db_path, symbol):
     """
     Finds a CoinGecko ID for a given symbol (case-insensitive).
+    Extracts the base symbol (e.g., BTC from BTC-USDT) before lookup.
+    Prioritizes specific IDs for common symbols, then shorter names.
     Returns the ID string if a unique match is found, otherwise None.
     """
     conn = sqlite3.connect(db_path)
     try:
         cursor = conn.cursor()
-        # This is a simple lookup. A real implementation might need to handle
-        # multiple coins with the same symbol (e.g., 'CAT').
-        query = "SELECT id FROM coingecko_coins WHERE symbol = ? LIMIT 1"
-        cursor.execute(query, (symbol.lower(),))
+        
+        # Extract base symbol from potentially normalized input like BTC-USDT
+        base_symbol = symbol.split('-')[0].lower()
+        
+        # More robust query to handle 'btc' specifically
+        if base_symbol == 'btc':
+            query = "SELECT id FROM coingecko_coins WHERE symbol = 'btc' ORDER BY CASE WHEN id = 'bitcoin' THEN 0 ELSE 1 END, LENGTH(name) LIMIT 1"
+            cursor.execute(query)
+        elif base_symbol == 'eth':
+            query = "SELECT id FROM coingecko_coins WHERE symbol = 'eth' ORDER BY CASE WHEN id = 'ethereum' THEN 0 ELSE 1 END, LENGTH(name) LIMIT 1"
+            cursor.execute(query)
+        else:
+             query = "SELECT id FROM coingecko_coins WHERE symbol = ? ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, LENGTH(name) LIMIT 1"
+             cursor.execute(query, (base_symbol, base_symbol))
+
         result = cursor.fetchone()
         return result[0] if result else None
     finally:

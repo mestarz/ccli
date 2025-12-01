@@ -3,6 +3,7 @@ import yaml
 import json
 from pathlib import Path
 from ccli.config.default_settings import DEFAULT_CONFIG
+from ccli.core.securities_manager import Securities # Import the new Securities class
 
 class Workspace:
     """Manages the CCLI workspace, including configuration and data files."""
@@ -56,25 +57,23 @@ class Workspace:
 
     def load_config(self):
         """Load the workspace configuration."""
-        with open(self.config_path, 'r') as f:
+        with open(self.config_path, 'r', encoding='utf-8') as f: # Added encoding
             return yaml.safe_load(f)
 
     def save_config(self):
         """Save the current configuration back to config.yml."""
-        with open(self.config_path, 'w') as f:
+        with open(self.config_path, 'w', encoding='utf-8') as f: # Added encoding
             yaml.dump(self.config, f, default_flow_style=False, sort_keys=False)
 
     def load_securities(self):
         """Load the securities watchlist."""
-        with open(self.securities_path, 'r') as f:
-            return json.load(f)
+        return Securities.load(self.securities_path) # Use the Securities class loader
 
     def save_securities(self):
         """Save the current watchlist back to securities.json."""
-        with open(self.securities_path, 'w') as f:
-            json.dump(self.securities, f, indent=2)
+        self.securities.save(self.securities_path) # Use the Securities class saver
             
-    # Quant Model Helpers
+    # Quant Model Helpers - unchanged
     def add_quant_model(self, name, model_type, scene, params):
         model = {
             "name": name,
@@ -97,36 +96,25 @@ class Workspace:
                 return model
         return None
 
-    # Securities Watchlist Helpers
-    def add_security(self, security_type, symbol):
-        if security_type not in self.securities:
-            self.securities[security_type] = []
-        if symbol not in self.securities[security_type]:
-            self.securities[security_type].append(symbol)
-            self.save_securities()
-
-    def remove_security(self, security_type, symbol):
-        if symbol in self.securities.get(security_type, []):
-            self.securities[security_type].remove(symbol)
-            self.save_securities()
-
-
 def init_workspace(path_str):
     """Initialize a new workspace at the given path."""
     path = Path(path_str)
     if not path.exists():
         path.mkdir(parents=True)
     
+    # Initialize config.yml
     config_path = path / 'config.yml'
     if not config_path.exists():
-        with open(config_path, 'w') as f:
+        with open(config_path, 'w', encoding='utf-8') as f: # Added encoding
             yaml.dump(DEFAULT_CONFIG, f, default_flow_style=False, sort_keys=False)
 
+    # Initialize securities.json with correct keys
     securities_path = path / 'securities.json'
     if not securities_path.exists():
-        with open(securities_path, 'w') as f:
-            json.dump({"stock": [], "crypto": []}, f, indent=2)
+        with open(securities_path, 'w', encoding='utf-8') as f: # Added encoding
+            json.dump({"stock": [], "crypto": []}, f, indent=2) # Ensure these keys match Securities.load
 
+    # Initialize cache.db
     db_path = path / 'cache.db'
     if not db_path.exists():
         from ccli.db.connection import get_db_connection

@@ -3,7 +3,8 @@ import shutil
 from ccli.workspace.manager import Workspace
 
 @click.command()
-def clean():
+@click.pass_context
+def clean(ctx):
     """Removes the CCLI workspace from the current directory."""
     # Use the static method to find the path without creating a full workspace object
     workspace_dir = Workspace._find_workspace()
@@ -13,9 +14,12 @@ def clean():
         return
 
     click.secho(f"⚠️ You are about to permanently delete the CCLI workspace at: {workspace_dir}", fg="yellow")
-    if not click.confirm("This action cannot be undone. Are you sure you want to continue?"):
-        click.echo("Operation cancelled by user.")
-        return
+    
+    # Check for the --yes flag from the context object
+    if not ctx.obj.get('skip_confirmations', False):
+        if not click.confirm("This action cannot be undone. Are you sure you want to continue?"):
+            click.echo("Operation cancelled by user.")
+            return
         
     try:
         shutil.rmtree(workspace_dir)
